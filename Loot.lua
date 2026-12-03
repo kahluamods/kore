@@ -697,6 +697,75 @@ local function find_in_bags(ilink, used)
   return nil
 end
 
+--
+-- Whether the tooltip of the item at BAG and SLOT says it may still be traded to those who could have looted it, which is
+-- how the game tells raid loot whose trading time is still running. The game's own tooltip data where the client has it,
+-- and a hidden tooltip's lines otherwise. A line the client keeps secret says nothing.
+--
+local bagtip = nil
+
+local function trade_time_left(bag, slot)
+  if (not BIND_TRADE_TIME_REMAINING) then
+    return false
+  end
+
+  local function says(text)
+    return K.CanAccess(text) and text and K.Deformat(text, BIND_TRADE_TIME_REMAINING) ~= nil
+  end
+
+  if (C_TooltipInfo and C_TooltipInfo.GetBagItem) then
+    local data = C_TooltipInfo.GetBagItem(bag, slot)
+
+    for _, line in ipairs(data and data.lines or {}) do
+      if (says(line.leftText)) then
+        return true
+      end
+    end
+
+    return false
+  end
+
+  bagtip = bagtip or CreateFrame("GameTooltip", "KoreBagTooltip", UIParent, "GameTooltipTemplate")
+  bagtip:SetOwner(UIParent, "ANCHOR_NONE")
+  bagtip:SetBagItem(bag, slot)
+
+  for i = 1, bagtip:NumLines() do
+    local fs = _G["KoreBagTooltipTextLeft" .. i]
+
+    if (fs and says(fs:GetText())) then
+      return true
+    end
+  end
+
+  return false
+end
+
+--
+-- Whether an item whose link is ILINK is in the bags and could be handed to somebody: one that is not soulbound, or one
+-- that is but may still be traded to those who could have looted it.
+--
+function KLD.TradeableInBags(ilink)
+  if (not ilink) then
+    return false
+  end
+
+  local used = {}
+
+  while (true) do
+    local bag, slot = find_in_bags(ilink, used)
+
+    if (not bag) then
+      return false
+    end
+
+    local info = C_Container.GetContainerItemInfo(bag, slot)
+
+    if (info and (not info.isBound or trade_time_left(bag, slot))) then
+      return true
+    end
+  end
+end
+
 local function trade_show_evt()
   if (not KLD.initialised) then
     return

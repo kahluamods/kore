@@ -80,7 +80,7 @@ local tsort = table.sort
 -- They are declared together rather than each above its own code, because a handler is commonly handed to a widget built
 -- thousands of lines from where it is written, and because between them they are most of what this file is.
 --
-local CB = {}     -- check boxes, and the radio buttons built by the same code
+local CB = {}     -- check boxes, the radio buttons built by the same code, and the check groups made of check boxes
 local DD = {}     -- drop down menus
 local EB = {}     -- edit boxes
 local HOOK = {}   -- the frame methods KoreUI hooks on every widget it makes
@@ -3403,15 +3403,38 @@ function KUI:CreateDialogFrame(cfg, kparent)
   end
 
   --
+  -- A dialog that resizes both ways wears the kit's grip in its bottom right corner, as a tabbed dialog does, pulled 8 into
+  -- the corner each way to lie over the rim's bend. The corner that takes the drag covers the grip and stands above the
+  -- content, which would otherwise take the click first.
+  --
+  if (seframe and (cfg.canresize == true or cfg.canresize == "BOTH")) then
+    local pull = bs and 8 or 0
+    local grip = KIT.new(seframe, "WindowGrip", { layer = "OVERLAY" })
+    local gs = grip.def.draw
+
+    grip.box:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", pull - offset, offset - pull)
+    grip.box:SetSize(gs * grip.def.aspect, gs)
+    grip:Layout()
+    KIT.interactive(seframe, grip)
+
+    seframe:ClearAllPoints()
+    seframe:SetPoint("TOPLEFT", grip.box, "TOPLEFT", -2, 2)
+    seframe:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 5, -5)
+    seframe:SetFrameLevel(frame:GetFrameLevel() + 8)
+    frame.grip = grip
+  end
+
+  --
   -- The close button sits on the border's top line, centred on it the way the title plate's tips are, so that it is level
   -- with the title and above the content, never over it. Where that line is, is the drawing's to say and not half the rim
-  -- the caller asked for, the top side of a frame rarely being drawn the weight of its widest. A dialog with no border has no
-  -- line and keeps the button in the corner.
+  -- the caller asked for, the top side of a frame rarely being drawn the weight of its widest. Across, it stands out over the
+  -- corner, its right hand edge on the line's downslope. A dialog with no border has no line and keeps the button in the corner.
   --
   if (cfg.xbutton) then
+    local xx = bs and (2 - bs.rim) or -4
     local xy = bs and (KIT.CLOSE_SIZE / 2 - frame.rim:frameline("TOP")) or -4
 
-    frame.xbutton = KIT.closebutton(frame, -4 - (bs and bs.rim or 0), xy)
+    frame.xbutton = KIT.closebutton(frame, xx, xy)
   end
 
   frame:Hide()
@@ -5055,6 +5078,149 @@ function KUI:CreateRadioGroup(cfg, kparent)
   end
 
   frame:SetEnabled(cfg_enabled(cfg))
+
+  return frame
+end
+
+--
+-- A GROUP OF CHECK BOXES from a list, each box standing for one of the caller's variables. The group asks cfg.get what each
+-- variable holds and ticks its box to match, and hands cfg.set the new value when a click changes one, so the variables live
+-- wherever the caller keeps them. The boxes stand in as many columns as the group's width holds, filling each row before the
+-- next. Every box is as wide as the widest and EXTRA more, with SPACING between two columns and ROWSPACING between two rows,
+-- and they are laid out again whenever that width changes. Given no height the group is as tall as its rows.
+--
+-- It is drawn in a group box's thin border (THIN) or a panel's rim and ground (THICK). Either stands at the edge of the frame,
+-- the panel with none of its usual padding outside the rim, so the group's frame is the box it draws whichever it wears.
+--
+KUI.CHECKGROUP_SPACING = 5
+KUI.CHECKGROUP_EXTRA = 10
+
+--
+-- Only the boxes shown are laid out, so a hidden one takes no place and those after it close up.
+--
+function CB.grouplayout(this)
+  local r = this.rings
+  local step = this.colwidth + this.spacing
+  local cols = max(1, floor((this:GetWidth() - r.left - r.right + this.spacing) / step))
+  local n = 0
+
+  this.laidwidth = this:GetWidth()
+
+  for _, b in ipairs(this.buttons) do
+    if (b:IsShown()) then
+      local col = n % cols
+      local row = floor(n / cols)
+
+      b:ClearAllPoints()
+      b:SetPoint("TOPLEFT", this.content, "TOPLEFT", col * step, 0 - row * (KUI.CHECKBOX_SIZE + this.rowspacing))
+      n = n + 1
+    end
+  end
+
+  local rows = ceil(n / cols)
+
+  if (this.fitheight) then
+    this:SetHeight(r.top + rows * KUI.CHECKBOX_SIZE + max(0, rows - 1) * this.rowspacing + r.bottom)
+  end
+end
+
+--
+-- Setting its own height to fit its rows sizes the group again, at the width it has just laid out for. It is asked again on
+-- being shown, for a group whose width settled while it was hidden.
+--
+function CB.groupsized(this)
+  if (this:GetWidth() ~= this.laidwidth) then
+    CB.grouplayout(this)
+  end
+end
+
+function CB.groupclicked(this, evt, checked)
+  local grp = this.checkgroup
+
+  grp.set(this.var, checked)
+  grp:Throw("OnValueChanged", this.var, checked)
+end
+
+function CB.GroupRefresh(this)
+  for _, b in ipairs(this.buttons) do
+    b:SetChecked(this.get(b.var) and true or false, true)
+  end
+end
+
+function CB.GroupSetItemShown(this, var, onoff)
+  for _, b in ipairs(this.buttons) do
+    if (b.var == var) then
+      b:SetShown(onoff)
+    end
+  end
+
+  CB.grouplayout(this)
+end
+
+--
+-- A check group draws no box unless asked for one. Without one it is a panel with no art and no padding, which is plain
+-- space with the boxes at its edges.
+--
+function KUI:CreateCheckGroup(cfg, kparent)
+  local border = cfg.border
+  local fc = {}
+
+  assert(border == nil or border == "THIN" or border == "THICK", "a check group's border is THIN, THICK or left out")
+  assert(cfg.get and cfg.set, "a check group needs get and set")
+
+  for k, v in pairs(cfg) do
+    fc[k] = v
+  end
+  fc.title = nil
+  fc.padding = 0
+
+  if (not border) then
+    fc.inset_art = false
+    fc.inner_padding = 0
+  end
+
+  local frame = (border == "THIN") and self:CreateGroupBox(fc, kparent) or self:CreateInset(fc, kparent)
+  local widest = 0
+
+  frame.buttons = {}
+  frame.get = cfg.get
+  frame.set = cfg.set
+  frame.spacing = cfg.spacing or KUI.CHECKGROUP_SPACING
+  frame.rowspacing = cfg.rowspacing or KUI.WIDGET_GAP
+  frame.fitheight = not cfg.height
+
+  --
+  -- Each box sizes itself to its words as it is made, which is the measurement the columns are taken from, and then stops,
+  -- its words cut off at the edge of the width it is given rather than wrapped.
+  --
+  for i, it in ipairs(cfg.items or {}) do
+    local b = self:CreateCheckBox({ label = { text = it.text, font = cfg.font } }, frame.content)
+
+    b.var = it.var
+    b.checkgroup = frame
+    b:Catch("OnClick", CB.groupclicked)
+    frame.buttons[i] = b
+    widest = max(widest, b:GetWidth())
+  end
+
+  frame.colwidth = widest + (cfg.extra or KUI.CHECKGROUP_EXTRA)
+
+  for _, b in ipairs(frame.buttons) do
+    b.autosize = false
+    b.text:SetWordWrap(false)
+    b:SetWidth(frame.colwidth)
+  end
+
+  if (not cfg.width) then
+    frame:SetWidth(frame.rings.left + frame.colwidth + frame.rings.right)
+  end
+
+  frame.Refresh = CB.GroupRefresh
+  frame.SetItemShown = CB.GroupSetItemShown
+  frame:HookScript("OnSizeChanged", CB.groupsized)
+  frame:HookScript("OnShow", CB.groupsized)
+  frame:Refresh()
+  CB.grouplayout(frame)
 
   return frame
 end
@@ -7229,7 +7395,11 @@ function KUI:CreateTabbedDialog(cfg, kparent)
   end)
   frame.portraitbutton = pb
 
-  frame.xbutton = KIT.closebutton(frame, -4, -4)
+  --
+  -- The close button stands out over the rim's top right corner, centred where the middles of its top and right lines meet.
+  --
+  frame.xbutton = KIT.closebutton(frame, KIT.CLOSE_SIZE / 2 - rim:frameline("RIGHT"),
+    KIT.CLOSE_SIZE / 2 - rim:frameline("TOP"))
 
   --
   -- The band above the top bar is the drag handle, the whole width of the window.

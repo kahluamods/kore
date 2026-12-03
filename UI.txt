@@ -974,6 +974,94 @@ Example:
     ...
   end)
 
+5.4.2 KUI:CreateCheckGroup
+--------------------------
+
+A list of check boxes in, one widget out, each box standing for one of your variables. The group never keeps a value of its
+own. It asks cfg.get what each variable holds and ticks the box to match, and hands cfg.set the new value when a click
+changes one, so the variables live wherever you keep them. The boxes are exactly the ones KUI:CreateCheckBox makes and
+ret.buttons is the list of them.
+
+The boxes stand in columns, as many as the group's width holds, filling each row before the next. Every box is as wide as
+the widest of them and cfg.extra more, so the columns line up whatever the words. Whenever the group's width changes, as it
+does when it is anchored on both sides in a window being resized, the boxes are laid out again and the group's height
+follows its rows.
+
+cfg.items [table]
+  The boxes, in order, each of them a table.
+
+    text [string]
+      The words beside the box.
+
+    var [anything]
+      The variable the box stands for, handed to cfg.get and cfg.set and never looked at here.
+
+cfg.get [function]
+  get(var) -> boolean. What the variable holds. Asked for every box as the group is made and by ret:Refresh.
+
+cfg.set [function]
+  set(var, checked). Called when a click changes a box, with its new state, before OnValueChanged is thrown.
+
+cfg.border [string]
+  Left out, the group draws nothing around its boxes: it is plain space, the boxes standing at its edges, which is what a
+  group used only to lay its boxes out wants. "THIN" asks for a group box's thin border, or "THICK" for a panel's rim and
+  darker ground, as KUI:CreateInset draws it. Either stands at the edge of the frame, the panel without the padding it
+  usually leaves outside its rim, so the frame is the box drawn whichever it is. The boxes stand inside it as a group box's
+  or a panel's widgets do.
+
+cfg.spacing [number]
+  The space between two columns, KUI.CHECKGROUP_SPACING (5) when it is not given. The same name the radio group gives the
+  space between its choices along a row.
+
+cfg.rowspacing [number]
+  The space between two rows, KUI.WIDGET_GAP when it is not given.
+
+cfg.extra [number]
+  How much wider than the widest box's words every box is, KUI.CHECKGROUP_EXTRA (10) when it is not given.
+
+cfg.font [string]
+  The font of the boxes' words, which is a check box's own, GameFontHighlight, when it is not given.
+
+cfg.width [number]
+  The usual. Left out, the group is one column wide until it is anchored wider.
+
+cfg.height [number]
+  The usual. Left out, the group is as tall as its rows, and stays so as they change.
+
+ret:Refresh()
+  Ask cfg.get again for every box and tick each to match, without calling cfg.set or throwing. For variables changed by
+  something other than the group.
+
+ret:SetItemShown(var, onoff)
+  Show or hide the box for VAR. A hidden box takes no place: the boxes after it close up, and the group's height follows
+  its rows unless cfg.height fixed it.
+
+ret.buttons [table]
+  The check boxes, in the order the items were given. Each one's var is the item's.
+
+ret.content [frame]
+ret.rings [table]
+  As for KUI:CreateGroupBox or KUI:CreateInset, whichever the border made it.
+
+throw:OnValueChanged(var, checked)
+  Thrown when a click changes a box, after cfg.set has been told.
+
+KUI.CHECKGROUP_SPACING
+KUI.CHECKGROUP_EXTRA
+  The defaults for cfg.spacing and cfg.extra, 5 and 10.
+
+Example:
+
+  local opts = { a = true }
+  local cg = KUI:CreateCheckGroup({
+    border = "THICK",
+    items = { { text = "Option A", var = "a" }, { text = "Option B", var = "b" } },
+    get = function(var) return opts[var] end,
+    set = function(var, checked) opts[var] = checked end,
+  }, myparent)
+  cg:SetPoint("TOPLEFT", myparent, "TOPLEFT", 4, -4)
+  cg:SetPoint("TOPRIGHT", myparent, "TOPRIGHT", -4, -4)
+
 5.5 KUI:CreateSlider
 --------------------
 
@@ -1998,7 +2086,8 @@ menu.
 This creates a basic single page dialog frame. The frame can be moved and resized if desired.
 
 cfg.x, cfg.y, cfg.name, cfg.canresize, cfg.minwidth, cfg.maxwidth, cfg.minheight, cfg.maxheight
-  As described in section 1 above.
+  As described in section 1 above. A dialog that resizes both ways has the kit's grip in its bottom right corner, as a
+  tabbed dialog does, and that corner takes the drag above whatever the content puts there. ret.grip is the grip.
 
 cfg.canmove [boolean]
   As described in section 1 above, except that a dialog is movable unless this is false.

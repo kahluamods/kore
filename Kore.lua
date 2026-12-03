@@ -24,7 +24,7 @@ local CallbackHandler = LibStub("CallbackHandler-1.0")
 local DB = LibStub("AceDB-3.0")
 
 local KORE_MAJOR = "Kore"
-local KORE_MINOR = 1
+local KORE_MINOR = 2
 
 --
 -- The packaged build number, which is what a character info check reports and compares. It is not KORE_MINOR: that is the
@@ -114,10 +114,13 @@ K.GAME_TBC     = WOW_PROJECT_BURNING_CRUSADE_CLASSIC or 5
 K.GAME_WRATH   = WOW_PROJECT_WRATH_CLASSIC or 11
 K.GAME_CATA    = WOW_PROJECT_CATACLYSM_CLASSIC or 14
 K.GAME_MISTS   = WOW_PROJECT_MISTS_CLASSIC or 19
+-- WoW Forever, Blizzard's camelot. It is built on retail's client but is not retail: it plays the original game, says so
+-- through GetClassicExpansionLevel, and has master loot.
+K.GAME_FOREVER = WOW_PROJECT_CAMELOT or 18
 
-K.GAME = WOW_PROJECT_ID
-K.RETAIL = (K.GAME == K.GAME_RETAIL)
-K.CLASSIC = not K.RETAIL
+K.GAME         = WOW_PROJECT_ID
+K.RETAIL       = (K.GAME == K.GAME_RETAIL)
+K.CLASSIC      = not K.RETAIL
 
 if (K.RETAIL) then
   K.EXPANSION = LE_EXPANSION_LEVEL_CURRENT
@@ -144,6 +147,16 @@ K.HAS_MASTER_LOOT = C_PartyInfo.IsLootMethodAvailable(Enum.LootMethod.Masterloot
 -- handler, which retail's does and no classic client's does.
 --
 K.HAS_TOOLTIP_DATA = (GameTooltip and GameTooltip.GetPrimaryTooltipData) and true or false
+
+--
+-- K.HAS_SURNAMES is true where every character has a first name and a surname and there are no realms, which is WoW Forever.
+-- There UnitName's and UnitFullName's second value is the surname, not a realm, the client's realm name is empty, a whisper
+-- or an addon message goes to "Name Surname" and comes from it, and a first name alone finds nobody. This is what that game
+-- is, so it is asked of K.GAME. K.SURNAME_SEP is what the game joins the two parts with, a space.
+--
+K.HAS_SURNAMES = (K.GAME == K.GAME_FOREVER)
+K.SURNAME_SEP = Constants and Constants.CharacterNameSeparatorConsts
+    and Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR or " "
 
 --
 -- Whether EVENT is one this client has. Registering an event the client does not know raises an error, so an event from a later
@@ -236,7 +249,7 @@ local select, assert = select, assert
 local band, rshift = bit.band, bit.rshift
 local unpack, error = unpack, error
 
-local k,v,i
+local k, v, i
 local kore_ready = 0
 
 --
@@ -300,7 +313,9 @@ function K.LocalHMS(when)
   return date("%H:%M:%S", when or time())
 end
 
-K.local_realm = K.local_realm or select(2, UnitFullName("player"))
+if (not K.HAS_SURNAMES) then
+  K.local_realm = K.local_realm or select(2, UnitFullName("player"))
+end
 
 --
 -- Capitalise the first character in a users name. Many thanks to Arrowmaster in #wowuidev on irc.freenode.net for the pattern below.
@@ -309,10 +324,61 @@ function K.CapitaliseName(name)
   assert(name)
   return gsub(strlower(name), "^([\192-\255]?%a?[\128-\191]*)", strupper, 1)
 end
+
 K.CapitalizeName = K.CapitaliseName
 
 --
+-- One part of a name where characters have surnames: letters only, any alphabet's, capitalised the way the game capitalises
+-- a name. Nil when PART could not be one. A first name is 2 to 12 letters; a surname is not held to a length.
+--
+local function name_part(part, first)
+  part = part and gsub(part, " ", "") or ""
+
+  if (not match(part, "^[%a\128-\255]+$")) then
+    return nil
+  end
+
+  local nchars = #gsub(part, "[\128-\191]", "")
+
+  if (first and (nchars < 2 or nchars > 12)) then
+    return nil
+  end
+
+  return K.CapitaliseName(part)
+end
+
+--
+-- A character's canonical name where characters have surnames (K.HAS_SURNAMES), the first name and the surname joined the
+-- way the game joins them and no realm. NAME is either both already joined, as a sender or a typed name is, or the first name
+-- alone with SURNAME beside it, as UnitFullName gives them. There being no realms, a dash can only be the separator the game
+-- puts in a player link and a /who in its place, so it joins them too. A first name with no surname finds nobody, so it
+-- comes back nil like any other name that cannot be a character's.
+--
+local function surname_canonical(name, surname)
+  local at, sep = strfind(name, K.SURNAME_SEP, 1, true), K.SURNAME_SEP
+
+  if (not at) then
+    at, sep = strfind(name, "-", 1, true), "-"
+  end
+
+  if (at) then
+    surname = strsub(name, at + #sep)
+    name = strsub(name, 1, at - 1)
+  end
+
+  local first = name_part(name, true)
+  local last = name_part(surname, false)
+
+  if (not first or not last) then
+    return nil
+  end
+
+  return first .. K.SURNAME_SEP .. last
+end
+
+--
 -- A character's name the way Kore stores and compares it, which is always Name-Realm, a character on this realm included.
+-- Where characters have surnames it is Name Surname instead, there being no realms there (surname_canonical above).
 --
 -- Every name that reaches Kore from the game or from a user comes through here or through K.FullUnitName, so a character
 -- has one spelling everywhere: in KRP.players, in the guild roster, as the sender of a message, and in anything an addon
@@ -332,6 +398,10 @@ K.CapitalizeName = K.CapitaliseName
 function K.CanonicalName(name, realm)
   if (not name or name == "") then
     return nil
+  end
+
+  if (K.HAS_SURNAMES) then
+    return surname_canonical(name, realm)
   end
 
   local nm, rn = match(name, "^([^%-]*)%-(.*)$")
@@ -427,29 +497,29 @@ function K.hexstr(val)
   return strfmt("%04x%04x", higherbits, lowerbits)
 end
 
-K.GC_GCHAT_LISTEN       = 1
-K.GC_GCHAT_SPEAK        = 2
-K.GC_OCHAT_LISTEN       = 3
-K.GC_OCHAT_SPEAK        = 4
-K.GC_PROMOTE            = 5
-K.GC_DEMOTE             = 6
-K.GC_INVITE             = 7
-K.GC_REMOVE             = 8
-K.GC_SET_MODT           = 9
-K.GC_EDIT_PUBLIC_NOTE   = 10
-K.GC_VIEW_OFFICER_NOTE  = 11
-K.GC_EDIT_OFFICER_NOTE  = 12
-K.GC_MODIFY_GUILD_INFO  = 13
+K.GC_GCHAT_LISTEN      = 1
+K.GC_GCHAT_SPEAK       = 2
+K.GC_OCHAT_LISTEN      = 3
+K.GC_OCHAT_SPEAK       = 4
+K.GC_PROMOTE           = 5
+K.GC_DEMOTE            = 6
+K.GC_INVITE            = 7
+K.GC_REMOVE            = 8
+K.GC_SET_MODT          = 9
+K.GC_EDIT_PUBLIC_NOTE  = 10
+K.GC_VIEW_OFFICER_NOTE = 11
+K.GC_EDIT_OFFICER_NOTE = 12
+K.GC_MODIFY_GUILD_INFO = 13
 
-K.player = K.player or {}
-K.guild = K.guild or {}
-K.guild.ranks = K.guild.ranks or {}
-K.guild.flags = K.guild.flags or {}
-K.guild.roster = K.guild.roster or {}
-K.guild.roster.id = K.guild.roster.id or {}
-K.guild.roster.name = K.guild.roster.name or {}
-K.guild.gmname = nil
-K.raids = K.raids or { numraids = 0, info = {} }
+K.player               = K.player or {}
+K.guild                = K.guild or {}
+K.guild.ranks          = K.guild.ranks or {}
+K.guild.flags          = K.guild.flags or {}
+K.guild.roster         = K.guild.roster or {}
+K.guild.roster.id      = K.guild.roster.id or {}
+K.guild.roster.name    = K.guild.roster.name or {}
+K.guild.gmname         = nil
+K.raids                = K.raids or { numraids = 0, info = {} }
 
 --
 -- The player's own character is always among the people (Kore.Users), the one person nobody has to ask for, and K.player.kuid
@@ -468,10 +538,13 @@ local function get_static_player_info()
     return true
   end
 
-  K.local_realm = select(2, UnitFullName("player"))
-  if (not K.local_realm or K.local_realm == "") then
-    K.local_realm = nil
-    return false
+  -- Where characters have surnames there is no realm to wait for, and UnitFullName's second value is the surname.
+  if (not K.HAS_SURNAMES) then
+    K.local_realm = select(2, UnitFullName("player"))
+    if (not K.local_realm or K.local_realm == "") then
+      K.local_realm = nil
+      return false
+    end
   end
 
   K.player.name = K.FullUnitName("player")
@@ -558,24 +631,29 @@ local function update_player_and_guild(nofire)
     end
 
     for i = 1, K.guild.numroster do
-      local nm, _, ri, lvl, _, _, _, _, ol, _, cl = GetGuildRosterInfo(i)
-      nm = nm and K.CanonicalName(nm)
+      local raw, _, ri, lvl, _, _, _, _, ol, _, cl = GetGuildRosterInfo(i)
       --
-      -- GetNumGuildMembers() counts the whole guild but GetGuildRosterInfo()
-      -- indexes the filtered roster, so with "show offline" off everything
-      -- past the online count is nil.
+      -- GetNumGuildMembers() counts the whole guild but GetGuildRosterInfo() indexes the filtered roster, so with "show
+      -- offline" off everything past the online count is nil. A name that is there but not one Kore can read is left out
+      -- alone, so one surprise from the game never costs the rest of the guild.
       --
-      if (not nm) then
-        K.guild.numroster = i - 1
+      if (not raw) then
         break
       end
-      local iv = { name = nm, rank = ri + 1, level = lvl, class = K.ClassIndex[cl], online = ol and true or false }
-      tinsert(K.guild.roster.id, iv)
-      K.guild.roster.name[nm] = i
-      if (ri == 0) then
-        K.guild.gmname = nm
+
+      local nm = K.CanonicalName(raw)
+
+      if (nm) then
+        local iv = { name = nm, rank = ri + 1, level = lvl, class = K.ClassIndex[cl], online = ol and true or false }
+        tinsert(K.guild.roster.id, iv)
+        K.guild.roster.name[nm] = #K.guild.roster.id
+        if (ri == 0) then
+          K.guild.gmname = nm
+        end
       end
     end
+
+    K.guild.numroster = #K.guild.roster.id
   else
     K.guild = {}
     K.guild.numranks = 0
@@ -761,7 +839,7 @@ function K.Describe(...)
   return tconcat(parts, ", ")
 end
 
-local function debug(lvl,...)
+local function debug(lvl, ...)
   K.debug("kore", lvl, ...)
 end
 
@@ -773,23 +851,23 @@ K.ecolor = { r = 1.0, g = 0.0, b = 0.0 }
 K.icolor = { r = 0.0, g = 1.0, b = 1.0 }
 K.dcolor = { r = 0.75, g = 0.5, b = 1.0 }
 
-K.white = function (str)
+K.white = function(str)
   return "|cffffffff" .. str .. "|r"
 end
 
-K.red = function (str)
+K.red = function(str)
   return "|cffff0000" .. str .. "|r"
 end
 
-K.green = function (str)
+K.green = function(str)
   return "|cff00ff00" .. str .. "|r"
 end
 
-K.yellow = function (str)
+K.yellow = function(str)
   return "|cffffff00" .. str .. "|r"
 end
 
-K.cyan = function (str)
+K.cyan = function(str)
   return "|cff00ffff" .. str .. "|r"
 end
 
@@ -813,7 +891,7 @@ function K.printf(...)
   local first = ...
   local frame = DEFAULT_CHAT_FRAME
   local i = 1
-  local r,g,b,id
+  local r, g, b, id
 
   if (type(first) == "table") then
     if (first.AddMessage) then
@@ -823,7 +901,7 @@ function K.printf(...)
 
     local c = select(i, ...)
     if (type(c) == "table" and (c.r or c.g or c.b or c.id)) then
-      r,g,b,id = c.r or nil, c.g or nil, c.b or nil, c.id or nil
+      r, g, b, id = c.r or nil, c.g or nil, c.b or nil, c.id or nil
       i = i + 1
     end
   end
@@ -903,15 +981,15 @@ end
 -- is only tank, healer or damage (KRP.ASSIGNED_), and a character's talents say only what it is playing right now. Which
 -- roles each class can play is written down in the class table below.
 --
-K.ROLE_UNSET  = 0
-K.ROLE_HEALER = 1
-K.ROLE_MELEE  = 2
-K.ROLE_RANGED = 3
-K.ROLE_CASTER = 4
-K.ROLE_TANK   = 5
+K.ROLE_UNSET    = 0
+K.ROLE_HEALER   = 1
+K.ROLE_MELEE    = 2
+K.ROLE_RANGED   = 3
+K.ROLE_CASTER   = 4
+K.ROLE_TANK     = 5
 
 -- The order roles are always listed in, wherever they are offered or shown.
-K.ROLES = { K.ROLE_TANK, K.ROLE_HEALER, K.ROLE_MELEE, K.ROLE_RANGED, K.ROLE_CASTER }
+K.ROLES         = { K.ROLE_TANK, K.ROLE_HEALER, K.ROLE_MELEE, K.ROLE_RANGED, K.ROLE_CASTER }
 
 --
 -- What to call ROLE on screen, as K.RaceName does for a race.
@@ -971,19 +1049,24 @@ end
 --                  is taken to be doing when all that is known of them is their class and that they are dealing damage.
 --
 local KORE_CLASSES = {
-  { id =  1, classid = 1,  roles = { K.ROLE_TANK, K.ROLE_MELEE } },
-  { id =  2, classid = 2,  roles = { K.ROLE_TANK, K.ROLE_HEALER, K.ROLE_MELEE } },
-  { id =  3, classid = 3,  roles = { K.ROLE_RANGED }, since = { [LE_EXPANSION_LEGION] = { K.ROLE_MELEE } } },
-  { id =  4, classid = 4,  roles = { K.ROLE_MELEE } },
-  { id =  5, classid = 5,  roles = { K.ROLE_HEALER, K.ROLE_CASTER } },
-  { id =  6, classid = 7,  roles = { K.ROLE_HEALER, K.ROLE_MELEE, K.ROLE_CASTER } },
-  { id =  7, classid = 8,  roles = { K.ROLE_CASTER } },
-  { id =  8, classid = 9,  roles = { K.ROLE_CASTER } },
-  { id =  9, classid = 11, roles = { K.ROLE_TANK, K.ROLE_HEALER, K.ROLE_MELEE, K.ROLE_CASTER } },
-  { id = 10, classid = 6,  from = LE_EXPANSION_WRATH_OF_THE_LICH_KING, roles = { K.ROLE_TANK, K.ROLE_MELEE } },
-  { id = 11, classid = 10, from = LE_EXPANSION_MISTS_OF_PANDARIA, roles = { K.ROLE_TANK, K.ROLE_HEALER, K.ROLE_MELEE } },
-  { id = 12, classid = 12, from = LE_EXPANSION_LEGION, roles = { K.ROLE_TANK, K.ROLE_MELEE },
-    since = { [LE_EXPANSION_MIDNIGHT or 11] = { K.ROLE_CASTER } } },
+  { id = 1,  classid = 1,  roles = { K.ROLE_TANK, K.ROLE_MELEE } },
+  { id = 2,  classid = 2,  roles = { K.ROLE_TANK, K.ROLE_HEALER, K.ROLE_MELEE } },
+  { id = 3,  classid = 3,  roles = { K.ROLE_RANGED },                                          since = { [LE_EXPANSION_LEGION] = { K.ROLE_MELEE } } },
+  { id = 4,  classid = 4,  roles = { K.ROLE_MELEE } },
+  { id = 5,  classid = 5,  roles = { K.ROLE_HEALER, K.ROLE_CASTER } },
+  { id = 6,  classid = 7,  roles = { K.ROLE_HEALER, K.ROLE_MELEE, K.ROLE_CASTER } },
+  { id = 7,  classid = 8,  roles = { K.ROLE_CASTER } },
+  { id = 8,  classid = 9,  roles = { K.ROLE_CASTER } },
+  { id = 9,  classid = 11, roles = { K.ROLE_TANK, K.ROLE_HEALER, K.ROLE_MELEE, K.ROLE_CASTER } },
+  { id = 10, classid = 6,  from = LE_EXPANSION_WRATH_OF_THE_LICH_KING,                         roles = { K.ROLE_TANK, K.ROLE_MELEE } },
+  { id = 11, classid = 10, from = LE_EXPANSION_MISTS_OF_PANDARIA,                              roles = { K.ROLE_TANK, K.ROLE_HEALER, K.ROLE_MELEE } },
+  {
+    id = 12,
+    classid = 12,
+    from = LE_EXPANSION_LEGION,
+    roles = { K.ROLE_TANK, K.ROLE_MELEE },
+    since = { [LE_EXPANSION_MIDNIGHT or 11] = { K.ROLE_CASTER } }
+  },
   { id = 13, classid = 13, from = LE_EXPANSION_DRAGONFLIGHT or 9, roles = { K.ROLE_HEALER, K.ROLE_CASTER } },
 }
 
@@ -1100,31 +1183,31 @@ end
 -- is the name a classic client's skill list shows. Herbalism is the standing example, taught as a spell called Herb Gathering
 -- on a classic client while the skill line it teaches is called Herbalism.
 --
-K.PROF_UNSET = 0
+K.PROF_UNSET     = 0
 
 K.PROF_CRAFTING  = 1
 K.PROF_GATHERING = 2
 
-K.ProfIndex = {}
-K.IndexProf = {}
-K.SkillLineProf = {}
-K.LProfIndex = {}
+K.ProfIndex      = {}
+K.IndexProf      = {}
+K.SkillLineProf  = {}
+K.LProfIndex     = {}
 
 do
   local CRAFTING, GATHERING = K.PROF_CRAFTING, K.PROF_GATHERING
 
   local KORE_PROFESSIONS = {
-    { id =  1, key = "ALCHEMY",        kind = CRAFTING,  skill = 171, spell =  2259 },
-    { id =  2, key = "BLACKSMITHING",  kind = CRAFTING,  skill = 164, spell =  2018 },
-    { id =  3, key = "ENCHANTING",     kind = CRAFTING,  skill = 333, spell =  7411 },
-    { id =  4, key = "ENGINEERING",    kind = CRAFTING,  skill = 202, spell =  4036 },
-    { id =  5, key = "INSCRIPTION",    kind = CRAFTING,  skill = 773, spell = 45357, from = LE_EXPANSION_WRATH_OF_THE_LICH_KING },
-    { id =  6, key = "JEWELCRAFTING",  kind = CRAFTING,  skill = 755, spell = 25229, from = LE_EXPANSION_BURNING_CRUSADE },
-    { id =  7, key = "LEATHERWORKING", kind = CRAFTING,  skill = 165, spell =  2108 },
-    { id =  8, key = "TAILORING",      kind = CRAFTING,  skill = 197, spell =  3908 },
-    { id =  9, key = "HERBALISM",      kind = GATHERING, skill = 182, spell =  2366 },
-    { id = 10, key = "MINING",         kind = GATHERING, skill = 186, spell =  2575 },
-    { id = 11, key = "SKINNING",       kind = GATHERING, skill = 393, spell =  8613 },
+    { id = 1,  key = "ALCHEMY",        kind = CRAFTING,  skill = 171, spell = 2259 },
+    { id = 2,  key = "BLACKSMITHING",  kind = CRAFTING,  skill = 164, spell = 2018 },
+    { id = 3,  key = "ENCHANTING",     kind = CRAFTING,  skill = 333, spell = 7411 },
+    { id = 4,  key = "ENGINEERING",    kind = CRAFTING,  skill = 202, spell = 4036 },
+    { id = 5,  key = "INSCRIPTION",    kind = CRAFTING,  skill = 773, spell = 45357, from = LE_EXPANSION_WRATH_OF_THE_LICH_KING },
+    { id = 6,  key = "JEWELCRAFTING",  kind = CRAFTING,  skill = 755, spell = 25229, from = LE_EXPANSION_BURNING_CRUSADE },
+    { id = 7,  key = "LEATHERWORKING", kind = CRAFTING,  skill = 165, spell = 2108 },
+    { id = 8,  key = "TAILORING",      kind = CRAFTING,  skill = 197, spell = 3908 },
+    { id = 9,  key = "HERBALISM",      kind = GATHERING, skill = 182, spell = 2366 },
+    { id = 10, key = "MINING",         kind = GATHERING, skill = 186, spell = 2575 },
+    { id = 11, key = "SKINNING",       kind = GATHERING, skill = 393, spell = 8613 },
   }
 
   local skillname = C_TradeSkillUI and C_TradeSkillUI.GetTradeSkillDisplayName
@@ -1274,7 +1357,7 @@ function K.RGBDecToHex(rgb)
 end
 
 function K.RGBPercToHex(rgb)
-  return strfmt("%02x%02x%02x", rgb.r*255, rgb.g*255, rgb.b*255)
+  return strfmt("%02x%02x%02x", rgb.r * 255, rgb.g * 255, rgb.b * 255)
 end
 
 function K.RGBPercToColorCode(rgb)
@@ -1282,7 +1365,7 @@ function K.RGBPercToColorCode(rgb)
   if (rgb.a) then
     a = rgb.a
   end
-  return strfmt("|c%02x%02x%02x%02x", a*255, rgb.r*255, rgb.g*255, rgb.b*255)
+  return strfmt("|c%02x%02x%02x%02x", a * 255, rgb.r * 255, rgb.g * 255, rgb.b * 255)
 end
 
 function K.RGBDecToColorCode(rgb)
@@ -1301,7 +1384,7 @@ K.ClassColorsRGB2 = {}
 K.ClassColorsHex2 = {}
 K.ClassColorsEsc2 = {}
 
-for k,v in pairs(K.ClassIndex) do
+for k, v in pairs(K.ClassIndex) do
   K.ClassColorsRGB[v] = K.RGBPercToDec(K.ClassColorsRGBPerc[v])
   K.ClassColorsHex[v] = K.RGBDecToHex(K.ClassColorsRGB[v])
   K.ClassColorsEsc[v] = K.RGBPercToColorCode(K.ClassColorsRGBPerc[v])
@@ -1392,7 +1475,7 @@ assert(ctl.version >= 24, "KahLua Kore requires ChatThrottleLib >= 24")
 --
 function K.nilret(num, ...)
   if (num > 1) then
-    return nil, K.nilret(num-1, ...)
+    return nil, K.nilret(num - 1, ...)
   elseif (num == 1) then
     return nil, ...
   else
@@ -1422,19 +1505,19 @@ function K.GetArgs(arg, argc, spos)
   local ch = strsub(arg, pos, pos)
   if (ch == '"') then
     pos = pos + 1
-    delim_or_pipe='([|"])'
+    delim_or_pipe = '([|"])'
   elseif (ch == "'") then
     pos = pos + 1
-    delim_or_pipe="([|'])"
+    delim_or_pipe = "([|'])"
   else
-    delim_or_pipe="([| ])"
+    delim_or_pipe = "([| ])"
   end
 
   spos = pos
   while true do
     -- Find delimiter or hyperlink
-    local ch,_
-    pos,_,ch = strfind(arg, delim_or_pipe, pos)
+    local ch, _
+    pos, _, ch = strfind(arg, delim_or_pipe, pos)
 
     if (not pos) then
       break
@@ -1445,18 +1528,18 @@ function K.GetArgs(arg, argc, spos)
 
       if (strsub(arg, pos, pos + 1) == "|H") then
         -- It's a |H....|hhyper link!|h
-        pos = strfind(arg, "|h", pos + 2)       -- first |h
+        pos = strfind(arg, "|h", pos + 2) -- first |h
         if (not pos) then
           break
         end
 
-        pos = strfind(arg, "|h", pos + 2)       -- second |h
+        pos = strfind(arg, "|h", pos + 2) -- second |h
         if (not pos) then
           break
         end
-      elseif (strsub(arg,pos, pos + 1) == "|T") then
+      elseif (strsub(arg, pos, pos + 1) == "|T") then
         -- It's a |T....|t  texture
-        pos=strfind(arg, "|t", pos + 2)
+        pos = strfind(arg, "|t", pos + 2)
         if (not pos) then
           break
         end
@@ -1474,6 +1557,26 @@ function K.GetArgs(arg, argc, spos)
 end
 
 --
+-- A character's name from ARG at SPOS, and where the next argument starts, as K.GetArgs gets one argument. Where characters
+-- have surnames (K.HAS_SURNAMES) a name is two words, so one typed without quotes takes the word after it as its surname.
+--
+function K.GetNameArg(arg, spos)
+  local start = strfind(arg, "[^ ]", max(spos or 1, 1))
+  local name, pos = K.GetArgs(arg, 1, spos)
+
+  if (name and K.HAS_SURNAMES and not strfind(strsub(arg, start, start), "[\"']")) then
+    local surname, npos = K.GetArgs(arg, 1, pos)
+
+    if (surname and surname ~= "") then
+      name = name .. K.SURNAME_SEP .. surname
+      pos = npos
+    end
+  end
+
+  return name, pos
+end
+
+--
 -- Deal with KahLua Kore slash commands. Each KahLua module can have its commands accessed either by typing /kahlua NAME, or
 -- any number of additional extra arguments. /kNAME is always created too. So for example, if you register a module called
 -- "konfer", you can get to its main argument handling function via "/kahlua konfer" or "/kkonfer" by default. You can also
@@ -1485,8 +1588,8 @@ end
 --
 
 local function listall()
-  local k,v
-  for k,v in pairs(K.slashtable) do
+  local k, v
+  for k, v in pairs(K.slashtable) do
     K.printf(K.ucolor, "    |cffffff00%s|r - %s [r%s]", k, v.desc, v.version)
   end
 end
@@ -1498,7 +1601,8 @@ local function kahlua_usage()
     "|cffffffff", L["CMD_KAHLUA"], "|r")
   K.printf(K.ucolor, L["    Where module is one of the following modules:"])
   listall()
-  K.printf(K.ucolor, L["For help with any module, type %s/%s module %s%s."], "|cffffffff", L["CMD_KAHLUA"], L["CMD_HELP"], "|r")
+  K.printf(K.ucolor, L["For help with any module, type %s/%s module %s%s."], "|cffffffff", L["CMD_KAHLUA"], L
+  ["CMD_HELP"], "|r")
 end
 
 local function kahlua(input)
@@ -1513,7 +1617,7 @@ local function kahlua(input)
       strfmt(L["KAHLUA_VER"], KORE_MINOR), L["KAHLUA_DESC"])
     K.printf(K.ucolor, "(C) Copyright 2008-2026 Kean Johnston (Cruciformer). All rights reserved.")
     K.printf(K.ucolor, L["Kore extensions loaded:"])
-    for k,v in pairs(K.extensions) do
+    for k, v in pairs(K.extensions) do
       K.printf(K.ucolor, "    |cffffff00%s|r %s", k, strfmt(L["KAHLUA_VER"], v.version))
     end
     K.printf(K.ucolor, "This is open source software, distributed under the terms of the Apache license. For the latest"
@@ -1522,7 +1626,7 @@ local function kahlua(input)
   end
 
   if (input:lower() == L["CMD_LIST"]) then
-    K.printf(K.ucolor,L["The following modules are available:"])
+    K.printf(K.ucolor, L["The following modules are available:"])
     listall()
     return
   end
@@ -1551,19 +1655,18 @@ local function kahlua(input)
 end
 
 local function kcmdfunc(input)
-
   if (not input or input:lower() == L["CMD_HELP"] or input:lower() == "help" or input == "?" or input == "") then
-    K.printf(K.ucolor,L["KahLua Kore usage: %s/%s command [arg [arg...]]%s"], "|cffffffff", L["CMD_KORE"], "|r")
-    K.printf(K.ucolor,L["%s/%s %s module level%s"], "|cffffffff", L["CMD_KORE"], L["CMD_DEBUG"], "|r")
-    K.printf(K.ucolor,L["  Sets the debug level for a module. 0 disables."])
-    K.printf(K.ucolor,L["  The higher the number the more verbose the output."])
-    K.printf(K.ucolor,"%s/%s %s%s", "|cffffffff", L["CMD_KORE"], L["CMD_LIST"], "|r")
-    K.printf(K.ucolor,L["  Lists all modules registered with KahLua."])
+    K.printf(K.ucolor, L["KahLua Kore usage: %s/%s command [arg [arg...]]%s"], "|cffffffff", L["CMD_KORE"], "|r")
+    K.printf(K.ucolor, L["%s/%s %s module level%s"], "|cffffffff", L["CMD_KORE"], L["CMD_DEBUG"], "|r")
+    K.printf(K.ucolor, L["  Sets the debug level for a module. 0 disables."])
+    K.printf(K.ucolor, L["  The higher the number the more verbose the output."])
+    K.printf(K.ucolor, "%s/%s %s%s", "|cffffffff", L["CMD_KORE"], L["CMD_LIST"], "|r")
+    K.printf(K.ucolor, L["  Lists all modules registered with KahLua."])
     return
   end
 
   if (input:lower() == L["CMD_LIST"] or input:lower() == "list") then
-    K.printf(K.ucolor,L["The following modules are available:"])
+    K.printf(K.ucolor, L["The following modules are available:"])
     listall()
     return
   end
@@ -1619,16 +1722,18 @@ end
 
 local function RegisterSlashCommand(name, func, desc, version, ...)
   if (not L) then
-    error ("KahLua Kore: I18N initialization did not complete.", 2)
+    error("KahLua Kore: I18N initialization did not complete.", 2)
   end
 
   name = strlower(name)
 
   if (not K.slashtable) then
     K.slashtable = {}
-    K.slashtable["kore"] = { fn = kcmdfunc,
+    K.slashtable["kore"] = {
+      fn = kcmdfunc,
       desc = strfmt(L["KORE_DESC"], K.KAHLUA),
-      version = KORE_MINOR }
+      version = KORE_MINOR
+    }
     K.slashtable["kore"].alts = {}
     K.slashtable["kore"].alts["kore"] = kcmdfunc
   end
@@ -1661,7 +1766,7 @@ local function RegisterSlashCommand(name, func, desc, version, ...)
   SlashCmdList["KAHLUA"] = kahlua
   _G["SLASH_KAHLUA1"] = "/kahlua"
 
-  for k,v in pairs(K.slashtable) do
+  for k, v in pairs(K.slashtable) do
     local c, sn, ds
 
     c = 1
@@ -1670,7 +1775,7 @@ local function RegisterSlashCommand(name, func, desc, version, ...)
     ds = "SLASH_" .. sn .. tostring(c)
     _G[ds] = "/" .. k
 
-    for kk,vv in pairs(v.alts) do
+    for kk, vv in pairs(v.alts) do
       if (vv == v.fn) then
         c = c + 1
         ds = "SLASH_" .. sn .. tostring(c)
@@ -1784,7 +1889,7 @@ function K:NewAddon(obj, name, ver, desc, cmdname, ...)
   local addonmeta = {}
   local oldmeta = getmetatable(obj)
   if (oldmeta) then
-    for k,v in pairs(oldmeta) do
+    for k, v in pairs(oldmeta) do
       addonmeta[k] = v
     end
   end
@@ -1829,6 +1934,91 @@ function K:GetAddon(name, opt)
 end
 
 --
+-- The shape of KoreDB. It is kept at the top of the saved table as KoreDB.dbversion, beside AceDB's own sections, so that one
+-- number covers all of it, every faction and realm and every character on the account. update_database_version brings an
+-- older one up to this before AceDB opens it, a step at a time. A table the game did not load is a new database and starts
+-- here, and one with no number is version 1. Once a database has been brought up it cannot be taken back.
+--
+--   2  On Forever a character is Name Surname, where version 1 spelt them Name-Surname.
+--
+K.dbversion = 2
+
+--
+-- NAME as a Forever database older than version 2 spelt it, Name-Surname, respelt Name Surname, the way it is spelt now. Any
+-- other name comes back as it is. For a mod bringing its own database up to date as much as for Kore's.
+--
+function K.RespellName(name)
+  local first, surname = match(name, "^([^%s%-]+)%-([^%s%-]+)$")
+
+  return first and (first .. K.SURNAME_SEP .. surname) or name
+end
+
+--
+-- Every key of TBL that K.RespellName respells, moved to its new spelling. Where both spellings are there, the old one takes
+-- the place of the new.
+--
+function K.RespellNameKeys(tbl)
+  local moved = {}
+
+  for k in pairs(tbl or {}) do
+    if (type(k) == "string" and K.RespellName(k) ~= k) then
+      moved[k] = K.RespellName(k)
+    end
+  end
+
+  for was, now in pairs(moved) do
+    tbl[now] = tbl[was]
+    tbl[was] = nil
+  end
+end
+
+--
+-- Bring KoreDB, as the game loaded it, up to K.dbversion.
+--
+local function update_database_version()
+  local sv = _G.KoreDB
+
+  if (type(sv) ~= "table") then
+    _G.KoreDB = { dbversion = K.dbversion }
+    return
+  end
+
+  --
+  -- Version 2. On Forever every name is respelt wherever one is kept: the characters' own sections and their profile keys,
+  -- which AceDB keys by name, the people and the blocked senders of every faction and realm, and whom each character owes
+  -- by trade. A trade whose two hours are up is dropped instead, the item no longer being tradeable.
+  --
+  if ((sv.dbversion or 1) < 2 and K.HAS_SURNAMES) then
+    local over = K.time() - LibStub:GetLibrary("KoreLoot").TRADE_HOURS * 3600
+
+    K.RespellNameKeys(sv.char)
+    K.RespellNameKeys(sv.profileKeys)
+
+    for _, fr in pairs(sv.factionrealm or {}) do
+      K.RespellNameKeys(fr.users)
+      K.RespellNameKeys(fr.blockedsenders)
+    end
+
+    for _, ch in pairs(sv.char or {}) do
+      if (ch.trades) then
+        local owed = {}
+
+        for _, t in ipairs(ch.trades) do
+          if ((t.at or 0) > over) then
+            t.to = t.to and K.RespellName(t.to)
+            tinsert(owed, t)
+          end
+        end
+
+        ch.trades = owed
+      end
+    end
+  end
+
+  sv.dbversion = K.dbversion
+end
+
+--
 -- Kore's own saved data, inside KoreDB. Kore is an addon in its own right with a TOC of its own, so it owns this rather than
 -- being handed a table by whichever mod happened to load it, and every KahLua mod on the client reads and writes the one
 -- copy. That is the whole reason a character's facts live here and not in any one mod.
@@ -1846,6 +2036,9 @@ local function kore_database()
   if (K.db) then
     return
   end
+
+  -- Brought up to date before AceDB opens it, and so before anything reads it.
+  update_database_version()
 
   K.db = DB:New("KoreDB", nil, "Default")
   K.frdb = K.db.factionrealm
@@ -1894,7 +2087,7 @@ local function addonOnEvent(this, event, arg1)
 
     if (IsLoggedIn()) then
       get_static_player_info()
-      while (#K.loginq> 0) do
+      while (#K.loginq > 0) do
         local addon = tremove(K.loginq, 1)
         safecall(addon.OnLoginInit, addon)
       end
@@ -2051,7 +2244,7 @@ end
 --
 function K:SuspendAddon(name)
   if (not name or type(name) ~= "string" or name == "" or not self.addons[name]
-      or type(self.addons[name]) ~= "table") then
+        or type(self.addons[name]) ~= "table") then
     return false
   end
 
@@ -2077,7 +2270,7 @@ end
 --
 function K:ResumeAddon(name)
   if (not name or type(name) ~= "string" or name == "" or not self.addons[name]
-      or type(self.addons[name]) ~= "table") then
+        or type(self.addons[name]) ~= "table") then
     return false
   end
 
@@ -2089,6 +2282,7 @@ function K:ResumeAddon(name)
 
   return false
 end
+
 K.ActivateAddon = K.ResumeAddon
 
 --
@@ -2098,8 +2292,8 @@ K.ActivateAddon = K.ResumeAddon
 --
 function K:GetPrivate(name)
   if (not name or type(name) ~= "string" or name == "" or not self.addons[name]
-      or type(self.addons[name]) ~= "table" or not self.addons[name].private
-      or type(self.addons[name].private) ~= "table") then
+        or type(self.addons[name]) ~= "table" or not self.addons[name].private
+        or type(self.addons[name].private) ~= "table") then
     return nil
   end
 
@@ -2115,11 +2309,11 @@ end
 --
 function K:AddonCallback(name, callback, handler)
   if (not name or type(name) ~= "string" or name == ""
-      or not self.addons[name] or type(self.addons[name]) ~= "table"
-      or not self.addons[name].callbacks
-      or type(self.addons[name].callbacks) ~= "table"
-      or not callback or type(callback) ~= "string" or callback == ""
-      or not self.valid_callbacks[callback]) then
+        or not self.addons[name] or type(self.addons[name]) ~= "table"
+        or not self.addons[name].callbacks
+        or type(self.addons[name].callbacks) ~= "table"
+        or not callback or type(callback) ~= "string" or callback == ""
+        or not self.valid_callbacks[callback]) then
     return false
   end
 
@@ -2148,11 +2342,11 @@ function K:RegisterExtension(kext, major, minor)
   K.extensions[major] = ext
   kext.version = minor
 
-  for k,v in pairs (evtembeds) do
+  for k, v in pairs(evtembeds) do
     kext[v] = K[v]
   end
 
-  for k,v in pairs (addonembeds) do
+  for k, v in pairs(addonembeds) do
     kext[v] = K[v]
   end
 
@@ -2180,10 +2374,10 @@ end
 -- fact that some of these functions return values in the same order for a given UI release. If this proves to be inacurate,
 -- this whole strategy will need to be re-thought.
 --
-K.classfilters = {}
+K.classfilters                       = {}
 
-K.classfilters.weapon = Enum.ItemClass.Weapon
-K.classfilters.armor  = Enum.ItemClass.Armor
+K.classfilters.weapon                = Enum.ItemClass.Weapon
+K.classfilters.armor                 = Enum.ItemClass.Armor
 
 --
 -- The item subclasses we filter on. Every name here must have an entry in the filter tables below or we assert at load,
@@ -2191,13 +2385,13 @@ K.classfilters.armor  = Enum.ItemClass.Armor
 --
 -- Iterate these to walk the filter tables without touching Enum yourself:
 --   K.classfilters.weapons[K.WeaponSubclass[name]]
-K.WeaponSubclasses = {
+K.WeaponSubclasses                   = {
   "Axe1H", "Axe2H", "Bows", "Guns", "Mace1H", "Mace2H", "Polearm",
   "Sword1H", "Sword2H", "Warglaive", "Staff", "Unarmed", "Generic",
   "Dagger", "Thrown", "Crossbow", "Wand", "Fishingpole",
 }
 
-K.ArmorSubclasses = {
+K.ArmorSubclasses                    = {
   "Generic", "Cloth", "Leather", "Mail", "Plate", "Cosmetic",
   "Shield", "Libram", "Idol", "Totem", "Sigil", "Relic",
 }
@@ -2206,21 +2400,21 @@ K.ArmorSubclasses = {
 -- Name to numeric subclass value, and the reverse. Populated by build() below as it resolves each name, so a consumer never
 -- has to reach into Enum to index the filter tables or to name a subclass for display.
 --
-K.WeaponSubclass = {}
-K.ArmorSubclass = {}
-K.WeaponSubclassName = {}
-K.ArmorSubclassName = {}
+K.WeaponSubclass                     = {}
+K.ArmorSubclass                      = {}
+K.WeaponSubclassName                 = {}
+K.ArmorSubclassName                  = {}
 
 --
 -- Class filters are stored and transmitted as a string of "0" and "1", one character per class, indexed by the numeric part
 -- of K.CLASS_xxx, and K.NUM_CLASSES wide. They are authored below as sets of classes and the strings built at load, so they
 -- follow the classes the client has. A class the client does not have is nil here, and a set simply leaves it out.
 --
-local WARRIOR, PALADIN, HUNTER = K.CLASS_WARRIOR, K.CLASS_PALADIN, K.CLASS_HUNTER
-local ROGUE,   PRIEST,  SHAMAN = K.CLASS_ROGUE,   K.CLASS_PRIEST,  K.CLASS_SHAMAN
-local MAGE,    WARLOCK, DRUID  = K.CLASS_MAGE,    K.CLASS_WARLOCK, K.CLASS_DRUID
+local WARRIOR, PALADIN, HUNTER       = K.CLASS_WARRIOR, K.CLASS_PALADIN, K.CLASS_HUNTER
+local ROGUE, PRIEST, SHAMAN          = K.CLASS_ROGUE, K.CLASS_PRIEST, K.CLASS_SHAMAN
+local MAGE, WARLOCK, DRUID           = K.CLASS_MAGE, K.CLASS_WARLOCK, K.CLASS_DRUID
 local DEATHKNIGHT, MONK, DEMONHUNTER = K.CLASS_DEATHKNIGHT, K.CLASS_MONK, K.CLASS_DEMONHUNTER
-local EVOKER = K.CLASS_EVOKER
+local EVOKER                         = K.CLASS_EVOKER
 
 --
 -- A set of classes, from any number of K.CLASS_xxx constants of which those the client does not have are nil and left out.
@@ -2287,62 +2481,62 @@ K.EmptyClassFilter        = mask({})
 --
 -- Strict armour filtering: only classes that actually wear this armour type.
 --
-K.classfilters.strict = build(K.ArmorSubclasses, "ItemArmorSubclass",
+K.classfilters.strict     = build(K.ArmorSubclasses, "ItemArmorSubclass",
   Enum.ItemArmorSubclass, K.ArmorSubclass, K.ArmorSubclassName, {
-  Generic  = ALL,
-  Cosmetic = ALL,
-  Cloth    = these(PRIEST, MAGE, WARLOCK),
-  Leather  = these(ROGUE, DRUID, MONK, DEMONHUNTER),
-  Mail     = these(HUNTER, SHAMAN, EVOKER),
-  Plate    = these(WARRIOR, PALADIN, DEATHKNIGHT),
-  Shield   = these(WARRIOR, PALADIN, SHAMAN),
-  Libram   = these(PALADIN),
-  Idol     = these(DRUID),
-  Totem    = these(SHAMAN),
-  Sigil    = these(DEATHKNIGHT),
-  Relic    = these(PALADIN, SHAMAN, DRUID, DEATHKNIGHT),
-})
+    Generic  = ALL,
+    Cosmetic = ALL,
+    Cloth    = these(PRIEST, MAGE, WARLOCK),
+    Leather  = these(ROGUE, DRUID, MONK, DEMONHUNTER),
+    Mail     = these(HUNTER, SHAMAN, EVOKER),
+    Plate    = these(WARRIOR, PALADIN, DEATHKNIGHT),
+    Shield   = these(WARRIOR, PALADIN, SHAMAN),
+    Libram   = these(PALADIN),
+    Idol     = these(DRUID),
+    Totem    = these(SHAMAN),
+    Sigil    = these(DEATHKNIGHT),
+    Relic    = these(PALADIN, SHAMAN, DRUID, DEATHKNIGHT),
+  })
 
 --
 -- Relaxed armour filtering: classes that may legitimately want this armour type even if it isn't their top proficiency.
 --
-K.classfilters.relaxed = build(K.ArmorSubclasses, "ItemArmorSubclass",
+K.classfilters.relaxed    = build(K.ArmorSubclasses, "ItemArmorSubclass",
   Enum.ItemArmorSubclass, K.ArmorSubclass, K.ArmorSubclassName, {
-  Generic  = ALL,
-  Cosmetic = ALL,
-  Cloth    = ALL,
-  Leather  = these(WARRIOR, PALADIN, HUNTER, ROGUE, SHAMAN, DRUID, DEATHKNIGHT, MONK, DEMONHUNTER, EVOKER),
-  Mail     = these(WARRIOR, PALADIN, HUNTER, SHAMAN, DEATHKNIGHT, EVOKER),
-  Plate    = these(WARRIOR, PALADIN, DEATHKNIGHT),
-  Shield   = these(WARRIOR, PALADIN, SHAMAN),
-  Libram   = these(PALADIN),
-  Idol     = these(DRUID),
-  Totem    = these(SHAMAN),
-  Sigil    = these(DEATHKNIGHT),
-  Relic    = these(PALADIN, SHAMAN, DRUID, DEATHKNIGHT),
-})
+    Generic  = ALL,
+    Cosmetic = ALL,
+    Cloth    = ALL,
+    Leather  = these(WARRIOR, PALADIN, HUNTER, ROGUE, SHAMAN, DRUID, DEATHKNIGHT, MONK, DEMONHUNTER, EVOKER),
+    Mail     = these(WARRIOR, PALADIN, HUNTER, SHAMAN, DEATHKNIGHT, EVOKER),
+    Plate    = these(WARRIOR, PALADIN, DEATHKNIGHT),
+    Shield   = these(WARRIOR, PALADIN, SHAMAN),
+    Libram   = these(PALADIN),
+    Idol     = these(DRUID),
+    Totem    = these(SHAMAN),
+    Sigil    = these(DEATHKNIGHT),
+    Relic    = these(PALADIN, SHAMAN, DRUID, DEATHKNIGHT),
+  })
 
-K.classfilters.weapons = build(K.WeaponSubclasses, "ItemWeaponSubclass",
+K.classfilters.weapons    = build(K.WeaponSubclasses, "ItemWeaponSubclass",
   Enum.ItemWeaponSubclass, K.WeaponSubclass, K.WeaponSubclassName, {
-  Axe1H       = these(WARRIOR, PALADIN, HUNTER, ROGUE, SHAMAN, DEATHKNIGHT, MONK, DEMONHUNTER, EVOKER),
-  Axe2H       = these(WARRIOR, PALADIN, HUNTER, SHAMAN, DEATHKNIGHT, EVOKER),
-  Bows        = these(WARRIOR, HUNTER, ROGUE),
-  Guns        = these(WARRIOR, HUNTER, ROGUE),
-  Crossbow    = these(WARRIOR, HUNTER, ROGUE),
-  Thrown      = these(WARRIOR, HUNTER, ROGUE),
-  Mace1H      = these(WARRIOR, PALADIN, ROGUE, PRIEST, SHAMAN, DRUID, DEATHKNIGHT, MONK, EVOKER),
-  Mace2H      = these(WARRIOR, PALADIN, SHAMAN, DRUID, DEATHKNIGHT, EVOKER),
-  Polearm     = these(WARRIOR, PALADIN, HUNTER, DRUID, DEATHKNIGHT, MONK),
-  Sword1H     = these(WARRIOR, PALADIN, HUNTER, ROGUE, MAGE, WARLOCK, DEATHKNIGHT, MONK, DEMONHUNTER, EVOKER),
-  Sword2H     = these(WARRIOR, PALADIN, HUNTER, DEATHKNIGHT, EVOKER),
-  Warglaive   = ALL,
-  Staff       = these(WARRIOR, HUNTER, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID, MONK, EVOKER),
-  Unarmed     = these(WARRIOR, HUNTER, ROGUE, SHAMAN, DRUID, MONK, DEMONHUNTER, EVOKER),
-  Dagger      = these(WARRIOR, HUNTER, ROGUE, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID, EVOKER),
-  Wand        = these(PRIEST, MAGE, WARLOCK),
-  Generic     = ALL,
-  Fishingpole = ALL,
-})
+    Axe1H       = these(WARRIOR, PALADIN, HUNTER, ROGUE, SHAMAN, DEATHKNIGHT, MONK, DEMONHUNTER, EVOKER),
+    Axe2H       = these(WARRIOR, PALADIN, HUNTER, SHAMAN, DEATHKNIGHT, EVOKER),
+    Bows        = these(WARRIOR, HUNTER, ROGUE),
+    Guns        = these(WARRIOR, HUNTER, ROGUE),
+    Crossbow    = these(WARRIOR, HUNTER, ROGUE),
+    Thrown      = these(WARRIOR, HUNTER, ROGUE),
+    Mace1H      = these(WARRIOR, PALADIN, ROGUE, PRIEST, SHAMAN, DRUID, DEATHKNIGHT, MONK, EVOKER),
+    Mace2H      = these(WARRIOR, PALADIN, SHAMAN, DRUID, DEATHKNIGHT, EVOKER),
+    Polearm     = these(WARRIOR, PALADIN, HUNTER, DRUID, DEATHKNIGHT, MONK),
+    Sword1H     = these(WARRIOR, PALADIN, HUNTER, ROGUE, MAGE, WARLOCK, DEATHKNIGHT, MONK, DEMONHUNTER, EVOKER),
+    Sword2H     = these(WARRIOR, PALADIN, HUNTER, DEATHKNIGHT, EVOKER),
+    Warglaive   = ALL,
+    Staff       = these(WARRIOR, HUNTER, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID, MONK, EVOKER),
+    Unarmed     = these(WARRIOR, HUNTER, ROGUE, SHAMAN, DRUID, MONK, DEMONHUNTER, EVOKER),
+    Dagger      = these(WARRIOR, HUNTER, ROGUE, PRIEST, SHAMAN, MAGE, WARLOCK, DRUID, EVOKER),
+    Wand        = these(PRIEST, MAGE, WARLOCK),
+    Generic     = ALL,
+    Fishingpole = ALL,
+  })
 
 --
 -- Returns equip location, item class and item subclass for an item.
@@ -2392,7 +2586,7 @@ function K.GetItemClassFilter(ilink)
     for i = 1, K.NUM_CLASSES do
       clist[i] = "0"
     end
-    for k,v in pairs( { string.split(",", foo) } ) do
+    for k, v in pairs({ string.split(",", foo) }) do
       local cp = K.LClassIndexNSP[v]
       if (not cp or cp < 1 or cp > K.NUM_CLASSES) then
         --
@@ -2498,10 +2692,10 @@ Copyright (c) Jerome Leclanche. All rights reserved.
 Redistribution and use in source and binary forms, with or without modification,
 are permitted provided that the following conditions are met:
 
-    1. Redistributions of source code must retain the above copyright notice, 
+    1. Redistributions of source code must retain the above copyright notice,
        this list of conditions and the following disclaimer.
-    
-    2. Redistributions in binary form must reproduce the above copyright 
+
+    2. Redistributions in binary form must reproduce the above copyright
        notice, this list of conditions and the following disclaimer in the
        documentation and/or other materials provided with the distribution.
 
@@ -2566,8 +2760,8 @@ function K.ScanTooltip(link)
   local tooltiptxt = ""
 
   for i = 1, lines do
-    local left = _G["KoreUTooltipTextLeft"..i]:GetText()
-    local right = _G["KoreUTooltipTextRight"..i]:GetText()
+    local left = _G["KoreUTooltipTextLeft" .. i]:GetText()
+    local right = _G["KoreUTooltipTextRight" .. i]:GetText()
 
     if (left) then
       tooltiptxt = tooltiptxt .. left
@@ -2612,4 +2806,3 @@ function K.GetTooltipLines(link, ...)
   return unpack(lines)
 end
 ]]
-

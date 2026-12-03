@@ -1252,7 +1252,7 @@ local function update_group_internal(fire_party, fire_raid, fire_bg)
   end
 
   -- @debug-start@
-  if (KRP.pretend and K.local_realm and K.local_realm ~= "") then
+  if (KRP.pretend and K.player.name) then
     return pretend_group(fire_party, fire_raid, fire_bg)
   end
   -- @debug-end@
@@ -1268,7 +1268,8 @@ local function update_group_internal(fire_party, fire_raid, fire_bg)
   local _, itype = IsInInstance()
   local prn
 
-  if (not K.local_realm or K.local_realm == "") then
+  -- Nothing can be named until this player can be, which is once their realm is known, or at once where there are no realms.
+  if (not K.player.name) then
     return false
   end
 

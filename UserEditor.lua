@@ -923,7 +923,9 @@ local function blocked_senders()
 
     ret.name = KUI:CreateEditBox({
       x = 0, y = ypos, width = BLOCKED_W - BUTTON_W - KUI.WIDGET_GAP - ret.rings.left - ret.rings.right, len = 48,
-      tooltip = { title = "$$", text = L["TIP_USEREDIT_BLOCKED_NAME"] },
+      tooltip = {
+        title = "$$", text = K.HAS_SURNAMES and L["TIP_USEREDIT_BLOCKED_NAME_SURNAME"] or L["TIP_USEREDIT_BLOCKED_NAME"],
+      },
     }, ret)
     ret.name:Catch("OnEnterPressed", function(this, evt)
       block_sender()
@@ -1045,7 +1047,7 @@ function KU:InitialiseUserEditorUI()
   qf.search = KUI:CreateEditBox({
     x = 0, y = 0, width = SEARCH_W, len = 64,
     label = { text = L["USEREDIT_SEARCH"], pos = "LEFT" },
-    tooltip = { title = "$$", text = L["TIP_USEREDIT_SEARCH"] },
+    tooltip = { title = "$$", text = K.HAS_SURNAMES and L["TIP_USEREDIT_SEARCH_SURNAME"] or L["TIP_USEREDIT_SEARCH"] },
   }, srow)
   srow:SetHeight(qf.search:GetHeight())
   qf.search:Catch("OnValueChanged", function(this, evt, newv, user)
